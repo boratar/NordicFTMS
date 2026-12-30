@@ -768,7 +768,79 @@ public class GrpcControlService {
             subscribeResistance(generation);
             subscribeCadence(generation);
             subscribeWatts(generation);
+            if (BuildConfig.DEBUG && isBikeDevice()) {
+                scheduleDebugBikeDiagnostics(generation);
+            }
         }
+    }
+
+    // Debug-only, bounded, read-only RPCs. Never update reported telemetry or
+    // invoke machine controls from these probes.
+    private void scheduleDebugBikeDiagnostics(long generation) {
+        android.util.Log.i("S10iTelemetry", "Starting two-minute read-only cadence/workout diagnostic");
+        for (int sample = 0; sample < 24; sample++) {
+            final int index = sample;
+            try {
+                callbackExecutor.schedule(() -> {
+                    if (!connected || generation != activeGeneration) return;
+                    CadenceServiceGrpc.CadenceServiceStub cadence = cadenceAsyncStub;
+                    WorkoutServiceGrpc.WorkoutServiceStub workout = workoutAsyncStub;
+                    android.util.Log.i("S10iTelemetry",
+                            "Sample " + index + " stream RPM=" + lastCadenceRpm
+                                    + " speedKph=" + lastSpeedKph + " watts=" + lastWatts
+                                    + " resistance=" + lastResistance + " incline=" + lastInclinePercent
+                                    + " distanceKm=" + lastDistanceKm);
+                    if (cadence != null) {
+                        if (index == 0) {
+                            cadence.withDeadlineAfter(2, TimeUnit.SECONDS).canRead(
+                                    Empty.getDefaultInstance(), diagnosticObserver(generation, "Cadence.CanRead",
+                                            (com.ifit.glassos.BoolValue data) -> "value=" + data.getValue()));
+                        }
+                        cadence.withDeadlineAfter(2, TimeUnit.SECONDS).getCadence(
+                                Empty.getDefaultInstance(), diagnosticObserver(generation, "GetCadence",
+                                        (CadenceData data) -> "timeSeconds=" + data.getTimeSeconds()
+                                                + " lastRpm=" + data.getLastRpm() + " avgRpm=" + data.getAvgRpm()
+                                                + " maxRpm=" + data.getMaxRpm() + " minRpm=" + data.getMinRpm()));
+                    }
+                    if (workout != null) {
+                        workout.withDeadlineAfter(2, TimeUnit.SECONDS).getWorkoutState(
+                                Empty.getDefaultInstance(), diagnosticObserver(generation, "GetWorkoutState",
+                                        (WorkoutStateResponse data) -> "state=" + data.getWorkoutState()));
+                    }
+                }, sample * 5L, TimeUnit.SECONDS);
+            } catch (RejectedExecutionException e) {
+                // The service is shutting down; no additional diagnostics are needed.
+                return;
+            }
+        }
+    }
+
+    private interface DiagnosticFormatter<T> {
+        String format(T value);
+    }
+
+    private <T> StreamObserver<T> diagnosticObserver(long generation, String operation,
+                                                      DiagnosticFormatter<T> formatter) {
+        return new StreamObserver<T>() {
+            @Override
+            public void onNext(T data) {
+                if (generation == activeGeneration) {
+                    android.util.Log.i("S10iTelemetry", operation + " " + formatter.format(data));
+                }
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                if (generation == activeGeneration) {
+                    android.util.Log.i("S10iTelemetry", operation + " error=" + Status.fromThrowable(t).getCode());
+                }
+            }
+
+            @Override
+            public void onCompleted() {
+                // The unary result is logged in onNext.
+            }
+        };
     }
 
     private void subscribeConsoleState(long generation) {
@@ -991,7 +1063,7 @@ public class GrpcControlService {
         }
 
         if (BuildConfig.DEBUG) {
-            android.util.Log.d("S10iTelemetry", "Cadence subscription requested");
+            android.util.Log.i("S10iTelemetry", "Cadence subscription requested");
         }
         cadenceAsyncStub.cadenceSubscription(Empty.getDefaultInstance(), new StreamObserver<CadenceData>() {
             private long lastDebugLogMs = -2000L;
@@ -1005,7 +1077,7 @@ public class GrpcControlService {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (now - lastDebugLogMs >= 2000L) {
                         lastDebugLogMs = now;
-                        android.util.Log.d("S10iTelemetry", "GlassOS cadence RPM: " + lastCadenceRpm);
+                        android.util.Log.i("S10iTelemetry", "GlassOS cadence RPM: " + lastCadenceRpm);
                     }
                 }
             }
