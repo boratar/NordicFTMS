@@ -1510,8 +1510,9 @@ public class DirconServer {
         int cadence = (int) (grpc.getLastCadenceRpm() * 2);
         writeUint16LE(data, 4, cadence);
 
-        // Resistance (uint16 LE)
-        writeUint16LE(data, 6, 0);
+        // Resistance (sint16 LE, 0.1 resistance level; same as BLE FTMS)
+        int resistance = (int) (grpc.getLastResistance() * 10);
+        writeInt16LE(data, 6, resistance);
 
         // Power (uint16 LE, watts)
         int power = (int) grpc.getLastWatts();
