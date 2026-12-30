@@ -134,6 +134,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Keep development installs separate from the upstream release.
+            applicationIdSuffix '.dev'
+            versionNameSuffix '-s10i-dev'
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
