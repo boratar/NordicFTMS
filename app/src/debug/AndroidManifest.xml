@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:label="NordicFTMS Dev"
+        tools:replace="android:label">
+        <!-- Only the original release should auto-start during development. -->
+        <receiver
+            android:name="com.nordicftms.app.BootUpReceiver"
+            android:enabled="false"
+            tools:replace="android:enabled" />
+    </application>
+</manifest>
