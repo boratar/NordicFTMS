@@ -93,6 +93,9 @@ public class GrpcControlService {
     private final ScheduledExecutorService callbackExecutor = Executors.newSingleThreadScheduledExecutor();
     private final AtomicLong generationCounter = new AtomicLong(0L);
     private final NordicFtmsLogger logger = NordicFtmsLogger.getInstance();
+    private static final String DEBUG_DIAGNOSTIC_FILE = "s10i_diagnostic.log";
+    private final Object debugLogLock = new Object();
+    private long debugDiagnosticGeneration = -1L;
 
     private ManagedChannel channel;
 
@@ -154,6 +157,37 @@ public class GrpcControlService {
     public GrpcControlService(Context context, BackendUnavailableListener listener) {
         this.appContext = context.getApplicationContext();
         this.backendUnavailableListener = listener;
+        if (isS10iDevBuild()) {
+            synchronized (debugLogLock) {
+                try (java.io.FileOutputStream ignored =
+                             appContext.openFileOutput(DEBUG_DIAGNOSTIC_FILE, Context.MODE_PRIVATE)) {
+                    // New service instance, new bounded diagnostic capture.
+                } catch (java.io.IOException e) {
+                    android.util.Log.w("NordicFTMS", "[s10i_debug] Unable to create diagnostic file", e);
+                }
+            }
+            debugLog("S10i diagnostic v3 initialized; package=" + appContext.getPackageName());
+        }
+    }
+
+    private boolean isS10iDevBuild() {
+        return "com.nordicftms.app.dev".equals(appContext.getPackageName());
+    }
+
+    private void debugLog(String message) {
+        if (!isS10iDevBuild()) return;
+        android.util.Log.i("NordicFTMS", "[s10i_debug] " + message);
+        synchronized (debugLogLock) {
+            java.io.File file = new java.io.File(appContext.getFilesDir(), DEBUG_DIAGNOSTIC_FILE);
+            if (file.length() >= 128 * 1024) return;
+            try (java.io.FileOutputStream out =
+                         appContext.openFileOutput(DEBUG_DIAGNOSTIC_FILE, Context.MODE_APPEND)) {
+                String line = System.currentTimeMillis() + " " + message + "\n";
+                out.write(line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (java.io.IOException e) {
+                android.util.Log.w("NordicFTMS", "[s10i_debug] Unable to write diagnostic file", e);
+            }
+        }
     }
 
     public synchronized boolean connect() {
@@ -745,6 +779,7 @@ public class GrpcControlService {
         subscribeIncline(generation);
         subscribeDistance(generation);
         startEquipmentSpecificSubscriptionsIfNeeded();
+        if (isS10iDevBuild()) scheduleDebugBikeDiagnostics(generation);
 
         // Opt-in diagnostic streams — used to investigate whether ConsoleState or
         // WorkoutState transitions correlate with hardware button presses. Gated
@@ -768,7 +803,7 @@ public class GrpcControlService {
             subscribeResistance(generation);
             subscribeCadence(generation);
             subscribeWatts(generation);
-            if (BuildConfig.DEBUG && isBikeDevice()) {
+            if (isS10iDevBuild() && isBikeDevice()) {
                 scheduleDebugBikeDiagnostics(generation);
             }
         }
@@ -776,8 +811,10 @@ public class GrpcControlService {
 
     // Debug-only, bounded, read-only RPCs. Never update reported telemetry or
     // invoke machine controls from these probes.
-    private void scheduleDebugBikeDiagnostics(long generation) {
-        android.util.Log.i("S10iTelemetry", "Starting two-minute read-only cadence/workout diagnostic");
+    private synchronized void scheduleDebugBikeDiagnostics(long generation) {
+        if (generation == debugDiagnosticGeneration || generation != activeGeneration || !connected) return;
+        debugDiagnosticGeneration = generation;
+        debugLog("Starting two-minute read-only cadence/workout diagnostic");
         for (int sample = 0; sample < 24; sample++) {
             final int index = sample;
             try {
@@ -785,8 +822,7 @@ public class GrpcControlService {
                     if (!connected || generation != activeGeneration) return;
                     CadenceServiceGrpc.CadenceServiceStub cadence = cadenceAsyncStub;
                     WorkoutServiceGrpc.WorkoutServiceStub workout = workoutAsyncStub;
-                    android.util.Log.i("S10iTelemetry",
-                            "Sample " + index + " stream RPM=" + lastCadenceRpm
+                    debugLog("Sample " + index + " stream RPM=" + lastCadenceRpm
                                     + " speedKph=" + lastSpeedKph + " watts=" + lastWatts
                                     + " resistance=" + lastResistance + " incline=" + lastInclinePercent
                                     + " distanceKm=" + lastDistanceKm);
@@ -825,14 +861,14 @@ public class GrpcControlService {
             @Override
             public void onNext(T data) {
                 if (generation == activeGeneration) {
-                    android.util.Log.i("S10iTelemetry", operation + " " + formatter.format(data));
+                    debugLog(operation + " " + formatter.format(data));
                 }
             }
 
             @Override
             public void onError(Throwable t) {
                 if (generation == activeGeneration) {
-                    android.util.Log.i("S10iTelemetry", operation + " error=" + Status.fromThrowable(t).getCode());
+                    debugLog(operation + " error=" + Status.fromThrowable(t).getCode());
                 }
             }
 
@@ -1062,8 +1098,8 @@ public class GrpcControlService {
             return;
         }
 
-        if (BuildConfig.DEBUG) {
-            android.util.Log.i("S10iTelemetry", "Cadence subscription requested");
+        if (isS10iDevBuild()) {
+            debugLog("Cadence subscription requested");
         }
         cadenceAsyncStub.cadenceSubscription(Empty.getDefaultInstance(), new StreamObserver<CadenceData>() {
             private long lastDebugLogMs = -2000L;
@@ -1073,11 +1109,11 @@ public class GrpcControlService {
                 if (generation != activeGeneration) return;
                 lastCadenceRpm = data.getLastRpm();
                 cachedCadenceRpm = lastCadenceRpm;
-                if (BuildConfig.DEBUG) {
+                if (isS10iDevBuild()) {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (now - lastDebugLogMs >= 2000L) {
                         lastDebugLogMs = now;
-                        android.util.Log.i("S10iTelemetry", "GlassOS cadence RPM: " + lastCadenceRpm);
+                        debugLog("GlassOS cadence RPM: " + lastCadenceRpm);
                     }
                 }
             }
