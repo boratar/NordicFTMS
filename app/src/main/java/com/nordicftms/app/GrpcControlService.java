@@ -990,12 +990,24 @@ public class GrpcControlService {
             return;
         }
 
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("S10iTelemetry", "Cadence subscription requested");
+        }
         cadenceAsyncStub.cadenceSubscription(Empty.getDefaultInstance(), new StreamObserver<CadenceData>() {
+            private long lastDebugLogMs = -2000L;
+
             @Override
             public void onNext(CadenceData data) {
                 if (generation != activeGeneration) return;
                 lastCadenceRpm = data.getLastRpm();
                 cachedCadenceRpm = lastCadenceRpm;
+                if (BuildConfig.DEBUG) {
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    if (now - lastDebugLogMs >= 2000L) {
+                        lastDebugLogMs = now;
+                        android.util.Log.d("S10iTelemetry", "GlassOS cadence RPM: " + lastCadenceRpm);
+                    }
+                }
             }
 
             @Override
